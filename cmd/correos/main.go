@@ -4,6 +4,7 @@ import (
 	"os"
 
 	"github.com/abraham/correos-cli/internal/cli"
+	"github.com/abraham/correos-cli/internal/mcp"
 )
 
 var (
@@ -19,6 +20,7 @@ func main() {
 			Commit:  commit,
 			Date:    date,
 		},
+		MCPRunner: mcp.ServeStdio,
 	})
 	os.Exit(app.Run(os.Args[1:]))
 }
