@@ -195,4 +195,20 @@ func TestMCPToolCalls(t *testing.T) {
 			t.Fatalf("expected -32700, got %+v", resps[2])
 		}
 	})
+
+	t.Run("correos_track_batch returns isError=true when blocked by 429 or 403", func(t *testing.T) {
+		blockSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Retry-After", "60")
+			w.WriteHeader(http.StatusTooManyRequests)
+		}))
+		defer blockSrv.Close()
+
+		resps := sendLines(t, blockSrv,
+			`{"jsonrpc":"2.0","id":30,"method":"tools/call","params":{"name":"correos_track_batch","arguments":{"tracking_codes":["PQ1","PQ2"]}}}`,
+		)
+		res := resps[0]["result"].(map[string]any)
+		if res["isError"] != true {
+			t.Fatalf("blocked batch must return isError=true, got %+v", res)
+		}
+	})
 }

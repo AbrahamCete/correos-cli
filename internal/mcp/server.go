@@ -358,7 +358,8 @@ func callTrackBatch(ctx context.Context, client *correos.Client, id json.RawMess
 		Lang:     args.Lang,
 		LastOnly: args.LastOnly,
 	})
-	return toolJSONResponse(id, res, false)
+	isErr := res.Summary.Blocked || (res.Summary.Found == 0 && res.Summary.Errors > 0)
+	return toolJSONResponse(id, res, isErr)
 }
 
 func toolJSONResponse(id json.RawMessage, payload any, isError bool) *rpcResponse {

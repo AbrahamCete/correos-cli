@@ -270,11 +270,22 @@ func (c *Client) trackOnce(ctx context.Context, code, lang string, opts TrackOpt
 	}
 
 	codError := strings.TrimSpace(string(envelope.Error.CodError))
-	if codError != "0" {
+	if codError == "3" {
 		return nil, &NotFoundError{
 			TrackingCode: code,
 			ErrorCode:    codError,
 			Description:  strings.TrimSpace(envelope.Error.DesError),
+		}
+	}
+	if codError != "0" {
+		desc := strings.TrimSpace(envelope.Error.DesError)
+		detail := fmt.Sprintf("upstream error codError=%s", codError)
+		if desc != "" {
+			detail += fmt.Sprintf(" (%s)", desc)
+		}
+		return nil, &UpstreamError{
+			StatusCode: resp.StatusCode,
+			Detail:     detail,
 		}
 	}
 
@@ -282,7 +293,10 @@ func (c *Client) trackOnce(ctx context.Context, code, lang string, opts TrackOpt
 		envelope.CodEnvio = code
 	}
 
-	parcel := Normalize(envelope, opts.IncludeRaw)
+	parcel, err := Normalize(envelope, opts.IncludeRaw)
+	if err != nil {
+		return nil, err
+	}
 	return &parcel, nil
 }
 

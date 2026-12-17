@@ -104,7 +104,10 @@ func TestNormalizeParcel(t *testing.T) {
 			},
 		}
 
-		p := Normalize(raw, false)
+		p, err := Normalize(raw, false)
+		if err != nil {
+			t.Fatalf("Normalize returned unexpected error: %v", err)
+		}
 
 		if p.TrackingCode != "PQ4F7G0712345670128001A" {
 			t.Fatalf("TrackingCode = %q", p.TrackingCode)
@@ -168,7 +171,10 @@ func TestNormalizeParcel(t *testing.T) {
 			},
 		}
 
-		p := Normalize(raw, true)
+		p, err := Normalize(raw, true)
+		if err != nil {
+			t.Fatalf("Normalize returned unexpected error: %v", err)
+		}
 
 		if p.Carrier != CarrierCorreosExpress {
 			t.Fatalf("Carrier = %q, want %q", p.Carrier, CarrierCorreosExpress)
@@ -201,7 +207,10 @@ func TestNormalizeParcel(t *testing.T) {
 			},
 		}
 
-		p := Normalize(raw, false)
+		p, err := Normalize(raw, false)
+		if err != nil {
+			t.Fatalf("Normalize returned unexpected error: %v", err)
+		}
 		if p.Status != StatusUnknown {
 			t.Fatalf("Status = %q, want %q", p.Status, StatusUnknown)
 		}
@@ -210,6 +219,30 @@ func TestNormalizeParcel(t *testing.T) {
 		}
 		if p.LatestEvent == nil || p.LatestEvent.Timestamp != "2026-12-17T00:00:00+01:00" {
 			t.Fatalf("missing time should default to midnight CET, got %+v", p.LatestEvent)
+		}
+	})
+
+	t.Run("unparseable event timestamp returns upstream error instead of dropping event", func(t *testing.T) {
+		raw := RawEnvelope{
+			CodEnvio: "PQ0000000000ES",
+			Error:    &RawError{CodError: "0", DesError: "OK"},
+			Eventos: []RawEvent{
+				{
+					CodEvento:       "P040000V",
+					FecEvento:       "15/12/2026",
+					HorEvento:       "06:52:17",
+					DesTextoResumen: "Clasificado",
+				},
+				{
+					CodEvento:       "I01H210V",
+					FecEvento:       "2026-12-16",
+					HorEvento:       "13:12:42",
+					DesTextoResumen: "Entregado",
+				},
+			},
+		}
+		if _, err := Normalize(raw, false); err == nil {
+			t.Fatalf("expected error on unparseable event timestamp, got nil")
 		}
 	})
 }

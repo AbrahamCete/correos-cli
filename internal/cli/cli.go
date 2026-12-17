@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -38,6 +39,7 @@ type AppConfig struct {
 // App is the command-line entry point for correos-cli.
 type App struct {
 	client           *correos.Client
+	configErr        error
 	stdin            io.Reader
 	stdout           io.Writer
 	stderr           io.Writer
@@ -49,10 +51,15 @@ type App struct {
 // NewApp creates an App with safe defaults for any omitted streams or client.
 func NewApp(cfg AppConfig) *App {
 	client := cfg.Client
+	var configErr error
 	if client == nil {
 		var opts []correos.ClientOption
 		if base := strings.TrimSpace(os.Getenv("CORREOS_BASE_URL")); base != "" {
-			opts = append(opts, correos.WithBaseURL(base))
+			if err := validateLoopbackBaseURL(base); err != nil {
+				configErr = err
+			} else {
+				opts = append(opts, correos.WithBaseURL(base))
+			}
 		}
 		client = correos.NewClient(opts...)
 	}
@@ -74,6 +81,7 @@ func NewApp(cfg AppConfig) *App {
 	}
 	return &App{
 		client:           client,
+		configErr:        configErr,
 		stdin:            stdin,
 		stdout:           stdout,
 		stderr:           stderr,
@@ -81,6 +89,20 @@ func NewApp(cfg AppConfig) *App {
 		mcpRunner:        cfg.MCPRunner,
 		minWatchInterval: cfg.MinWatchInterval,
 	}
+}
+
+// validateLoopbackBaseURL restricts CORREOS_BASE_URL to localhost/loopback hosts
+// for local mock testing so tracking codes cannot be silently redirected to arbitrary hosts.
+func validateLoopbackBaseURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return fmt.Errorf("CORREOS_BASE_URL must be a valid http(s) loopback URL (localhost, 127.0.0.1, or ::1)")
+	}
+	host := strings.ToLower(u.Hostname())
+	if host != "localhost" && host != "127.0.0.1" && host != "::1" {
+		return fmt.Errorf("CORREOS_BASE_URL only allows loopback hosts (localhost, 127.0.0.1, ::1), got %q", u.Hostname())
+	}
+	return nil
 }
 
 // Run dispatches subcommands and returns one of the stable Exit* codes.
@@ -97,12 +119,28 @@ func (a *App) Run(args []string) int {
 	case "version", "-v", "--version":
 		return a.runVersion(args[1:])
 	case "track":
+		if a.configErr != nil {
+			a.writeError(false, ErrorDetail{Code: "invalid_usage", Message: a.configErr.Error()})
+			return ExitUsage
+		}
 		return a.runTrack(args[1:])
 	case "status":
+		if a.configErr != nil {
+			a.writeError(false, ErrorDetail{Code: "invalid_usage", Message: a.configErr.Error()})
+			return ExitUsage
+		}
 		return a.runStatus(args[1:])
 	case "watch":
+		if a.configErr != nil {
+			a.writeError(false, ErrorDetail{Code: "invalid_usage", Message: a.configErr.Error()})
+			return ExitUsage
+		}
 		return a.runWatch(args[1:])
 	case "mcp":
+		if a.configErr != nil {
+			a.writeError(false, ErrorDetail{Code: "invalid_usage", Message: a.configErr.Error()})
+			return ExitUsage
+		}
 		return a.runMCP(args[1:])
 	default:
 		a.writeError(false, ErrorDetail{
@@ -428,7 +466,7 @@ Exit codes:
   0  Found (or batch completed with found parcels and no upstream errors)
   1  Network, upstream HTTP, or runtime error
   2  Invalid usage, flags, or tracking code format
-  3  No traceability reported by Correos (codError != "0")
+  3  No traceability reported by Correos (codError == "3")
 
 Run 'correos <command> --help' for command-specific flags.
 `)

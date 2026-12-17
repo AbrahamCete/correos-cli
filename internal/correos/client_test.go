@@ -316,6 +316,38 @@ func TestClientAuditRegressionsC1C2(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("non-3 codError returns UpstreamError instead of NotFoundError", func(t *testing.T) {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			_, _ = w.Write([]byte(`[{"codEnvio":"PQ001","error":{"codError":"99","desError":"Error interno Minerva"}}]`))
+		}))
+		defer srv.Close()
+
+		c := NewClient(WithBaseURL(srv.URL), WithHTTPClient(srv.Client()), WithRetryDelay(0))
+		_, err := c.Track(context.Background(), "PQ001", TrackOptions{})
+		var ue *UpstreamError
+		if !errors.As(err, &ue) || calls.Load() != 1 {
+			t.Fatalf("expected non-retried *UpstreamError for codError=99, got calls=%d err=%T (%v)", calls.Load(), err, err)
+		}
+	})
+
+	t.Run("unparseable event date in Track fails with UpstreamError without retry", func(t *testing.T) {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			_, _ = w.Write([]byte(`[{"codEnvio":"PQ001","error":{"codError":"0","desError":"OK"},"eventos":[{"codEvento":"I01H210V","fecEvento":"2026-12-16","horEvento":"13:12:42","desTextoResumen":"Entregado"}]}]`))
+		}))
+		defer srv.Close()
+
+		c := NewClient(WithBaseURL(srv.URL), WithHTTPClient(srv.Client()), WithRetryDelay(0))
+		_, err := c.Track(context.Background(), "PQ001", TrackOptions{})
+		var ue *UpstreamError
+		if !errors.As(err, &ue) || calls.Load() != 1 {
+			t.Fatalf("expected non-retried *UpstreamError for unparseable event date, got calls=%d err=%T (%v)", calls.Load(), err, err)
+		}
+	})
 }
 
 func TestClientTrackLive(t *testing.T) {

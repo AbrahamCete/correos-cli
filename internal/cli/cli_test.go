@@ -290,6 +290,27 @@ func TestCLIStatusAndMeta(t *testing.T) {
 		}
 	})
 
+	t.Run("CORREOS_BASE_URL rejects non-loopback hosts and allows localhost", func(t *testing.T) {
+		t.Setenv("CORREOS_BASE_URL", "https://evil.example.com")
+		var out, errOut bytes.Buffer
+		app := NewApp(AppConfig{Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errOut})
+		if code := app.Run([]string{"track", "PQFOUND01"}); code != ExitUsage || !strings.Contains(errOut.String(), "loopback") {
+			t.Fatalf("expected ExitUsage for non-loopback CORREOS_BASE_URL, got code=%d stderr=%q", code, errOut.String())
+		}
+		errOut.Reset()
+		if code := app.Run([]string{"mcp"}); code != ExitUsage {
+			t.Fatalf("expected ExitUsage on mcp for non-loopback CORREOS_BASE_URL, got code=%d", code)
+		}
+
+		t.Setenv("CORREOS_BASE_URL", srv.URL)
+		out.Reset()
+		errOut.Reset()
+		app2 := NewApp(AppConfig{Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errOut})
+		if code := app2.Run([]string{"status", "PQFOUND01"}); code != ExitOK {
+			t.Fatalf("expected ExitOK for loopback CORREOS_BASE_URL, got code=%d stderr=%q", code, errOut.String())
+		}
+	})
+
 	t.Run("mcp subcommand invokes configured runner", func(t *testing.T) {
 		var out, errOut bytes.Buffer
 		called := false

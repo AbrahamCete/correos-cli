@@ -141,8 +141,8 @@ Any unrecognised `codEvento` is **never guessed**: it is returned as `status: "u
 ## Privacy, Limits, and Caveats
 
 - **No account or credentials**: nothing is stored on disk and no background service is installed.
-- **No telemetry**: `correos-cli` only talks to `https://localizador.correos.es`.
-- **Tracking codes are sensitive**: treat tracking numbers as personal data; do not expose user tracking codes in public logs.
+- **No telemetry**: `correos-cli` only talks to `https://localizador.correos.es` (`CORREOS_BASE_URL` is strictly limited to loopback `localhost`/`127.0.0.1`/`::1` for local mock testing).
+- **Tracking codes and `--raw` privacy**: treat tracking numbers as personal data and do not expose them in public logs. Passing `--raw` (or MCP `include_raw: true`) returns the raw Correos envelope, which may include `nombre_cliente` when provided by upstream.
 - **No delivery ETA**: Correos' public consumer trace does not include an estimated delivery window.
 - **Rate limits & retries**: upstream rate limits are undocumented; avoid aggressive polling. Single lookups retry at most once on transient `5xx`/network failures and **stop immediately without retrying** on HTTP `403` or `429`. Batch lookups pause `250ms` between requests, `correos watch` enforces a `30s` minimum interval, and MCP batches are capped at `25` codes per call.
 - **No anti-bot bypass**: `correos-cli` sends an honest `User-Agent` and never attempts to bypass CAPTCHAs or WAF challenges.

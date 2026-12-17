@@ -34,9 +34,14 @@ func TrackingURL(code string) string {
 }
 
 // Normalize converts a RawEnvelope into a canonical Parcel.
-func Normalize(raw RawEnvelope, includeRaw bool) Parcel {
+// Any event with an unparseable timestamp returns an *UpstreamError instead of
+// silently dropping events and fabricating a plausible but false parcel status.
+func Normalize(raw RawEnvelope, includeRaw bool) (Parcel, error) {
 	code := strings.TrimSpace(raw.CodEnvio)
-	events := normalizeEvents(raw.Eventos)
+	events, err := normalizeEvents(raw.Eventos)
+	if err != nil {
+		return Parcel{}, err
+	}
 	carrier := detectCarrier(raw.Eventos)
 
 	var latest *Event
@@ -105,7 +110,7 @@ func Normalize(raw RawEnvelope, includeRaw bool) Parcel {
 		rawCopy := raw
 		p.Raw = &rawCopy
 	}
-	return p
+	return p, nil
 }
 
 func detectCarrier(events []RawEvent) Carrier {
@@ -123,12 +128,15 @@ type datedEvent struct {
 	event  Event
 }
 
-func normalizeEvents(rawEvents []RawEvent) []Event {
+func normalizeEvents(rawEvents []RawEvent) ([]Event, error) {
 	dated := make([]datedEvent, 0, len(rawEvents))
 	for i, raw := range rawEvents {
 		moment, ok := parseEventTime(raw.FecEvento, raw.HorEvento)
 		if !ok {
-			continue
+			return nil, &UpstreamError{
+				StatusCode: 200,
+				Detail:     fmt.Sprintf("unparseable event timestamp at index %d (date=%q time=%q)", i, strings.TrimSpace(raw.FecEvento), strings.TrimSpace(raw.HorEvento)),
+			}
 		}
 		code := strings.TrimSpace(raw.CodEvento)
 		status, known := MapStatus(code)
@@ -168,7 +176,7 @@ func normalizeEvents(rawEvents []RawEvent) []Event {
 	for _, item := range dated {
 		events = append(events, item.event)
 	}
-	return events
+	return events, nil
 }
 
 func parseEventTime(dateStr, timeStr string) (time.Time, bool) {
