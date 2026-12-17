@@ -26,22 +26,24 @@ type MCPRunner func(ctx context.Context, client *correos.Client, version string,
 
 // AppConfig configures the CLI application dependencies.
 type AppConfig struct {
-	Client    *correos.Client
-	Stdin     io.Reader
-	Stdout    io.Writer
-	Stderr    io.Writer
-	Version   BuildInfo
-	MCPRunner MCPRunner
+	Client           *correos.Client
+	Stdin            io.Reader
+	Stdout           io.Writer
+	Stderr           io.Writer
+	Version          BuildInfo
+	MCPRunner        MCPRunner
+	MinWatchInterval time.Duration
 }
 
 // App is the command-line entry point for correos-cli.
 type App struct {
-	client    *correos.Client
-	stdin     io.Reader
-	stdout    io.Writer
-	stderr    io.Writer
-	version   BuildInfo
-	mcpRunner MCPRunner
+	client           *correos.Client
+	stdin            io.Reader
+	stdout           io.Writer
+	stderr           io.Writer
+	version          BuildInfo
+	mcpRunner        MCPRunner
+	minWatchInterval time.Duration
 }
 
 // NewApp creates an App with safe defaults for any omitted streams or client.
@@ -71,12 +73,13 @@ func NewApp(cfg AppConfig) *App {
 		version.Version = "dev"
 	}
 	return &App{
-		client:    client,
-		stdin:     stdin,
-		stdout:    stdout,
-		stderr:    stderr,
-		version:   version,
-		mcpRunner: cfg.MCPRunner,
+		client:           client,
+		stdin:            stdin,
+		stdout:           stdout,
+		stderr:           stderr,
+		version:          version,
+		mcpRunner:        cfg.MCPRunner,
+		minWatchInterval: cfg.MinWatchInterval,
 	}
 }
 
@@ -97,6 +100,8 @@ func (a *App) Run(args []string) int {
 		return a.runTrack(args[1:])
 	case "status":
 		return a.runStatus(args[1:])
+	case "watch":
+		return a.runWatch(args[1:])
 	case "mcp":
 		return a.runMCP(args[1:])
 	default:
@@ -414,6 +419,7 @@ Usage:
 Commands:
   track <code...>   Track one or more Correos / Correos Express shipments (JSON by default)
   status <code>     Show compact status summary for a single shipment
+  watch <code>      Stream NDJSON updates when a shipment changes until delivered
   mcp               Start the read-only MCP server over stdio
   version           Print version information
   help              Show this help message

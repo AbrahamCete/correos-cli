@@ -107,20 +107,68 @@ func TestClientTrack(t *testing.T) {
 		}
 	})
 
-	t.Run("HTTP 503 returns UpstreamError", func(t *testing.T) {
+	t.Run("transient 503 retries once and succeeds", func(t *testing.T) {
+		var calls atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if calls.Add(1) == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			_, _ = w.Write([]byte(`[{"codEnvio":"PQRETRY01","error":{"codError":"0","desError":"OK"},"eventos":[{"codEvento":"I010000V","fecEvento":"17/12/2026","horEvento":"12:00:00","desTextoResumen":"Entregado"}]}]`))
+		}))
+		defer srv.Close()
+
+		c := NewClient(WithBaseURL(srv.URL), WithHTTPClient(srv.Client()), WithRetryDelay(0))
+		p, err := c.Track(context.Background(), "PQRETRY01", TrackOptions{})
+		if err != nil {
+			t.Fatalf("expected retry to succeed, got %v", err)
+		}
+		if calls.Load() != 2 || p.Status != StatusDelivered {
+			t.Fatalf("calls=%d status=%s, want calls=2 delivered", calls.Load(), p.Status)
+		}
+	})
+
+	t.Run("403 and 429 stop immediately without retrying", func(t *testing.T) {
+		for _, status := range []int{http.StatusForbidden, http.StatusTooManyRequests} {
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				w.Header().Set("Retry-After", "60")
+				w.WriteHeader(status)
+			}))
+			c := NewClient(WithBaseURL(srv.URL), WithHTTPClient(srv.Client()), WithRetryDelay(0))
+			_, err := c.Track(context.Background(), "PQBLOCK01", TrackOptions{})
+			srv.Close()
+
+			var ue *UpstreamError
+			if !errors.As(err, &ue) {
+				t.Fatalf("status %d: expected *UpstreamError, got %T (%v)", status, err, err)
+			}
+			if calls.Load() != 1 {
+				t.Fatalf("status %d: expected 1 attempt (no retry), got %d", status, calls.Load())
+			}
+			if !ue.Blocked || ue.StatusCode != status {
+				t.Fatalf("status %d: expected Blocked=true StatusCode=%d, got %+v", status, status, ue)
+			}
+		}
+	})
+
+	t.Run("HTTP 503 returns UpstreamError", func(t *testing.T) {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
 			w.WriteHeader(http.StatusServiceUnavailable)
 		}))
 		defer srv.Close()
 
-		c := NewClient(WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
+		c := NewClient(WithBaseURL(srv.URL), WithHTTPClient(srv.Client()), WithRetryDelay(0))
 		_, err := c.Track(context.Background(), "PQ0011223344ES", TrackOptions{})
 		var ue *UpstreamError
 		if !errors.As(err, &ue) {
 			t.Fatalf("expected *UpstreamError, got %T (%v)", err, err)
 		}
-		if ue.StatusCode != http.StatusServiceUnavailable {
-			t.Fatalf("StatusCode = %d, want 503", ue.StatusCode)
+		if ue.StatusCode != http.StatusServiceUnavailable || calls.Load() != 2 {
+			t.Fatalf("StatusCode=%d calls=%d, want 503 and 2 attempts", ue.StatusCode, calls.Load())
 		}
 	})
 

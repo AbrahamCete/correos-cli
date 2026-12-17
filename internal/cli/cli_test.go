@@ -2,13 +2,17 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/abraham/correos-cli/internal/correos"
 )
@@ -252,8 +256,127 @@ func TestCLIStatusAndMeta(t *testing.T) {
 		if code != ExitOK {
 			t.Fatalf("exit code = %d, want %d", code, ExitOK)
 		}
-		if !strings.Contains(stdout, "track") || !strings.Contains(stdout, "status") || !strings.Contains(stdout, "mcp") {
+		if !strings.Contains(stdout, "track") || !strings.Contains(stdout, "status") || !strings.Contains(stdout, "watch") || !strings.Contains(stdout, "mcp") {
 			t.Fatalf("help missing commands:\n%s", stdout)
+		}
+	})
+
+	t.Run("track --raw --last and version --human and status --human", func(t *testing.T) {
+		code, stdout, stderr := runTestCLI(t, srv, "", "track", "PQFOUND01", "--raw", "--last")
+		if code != ExitOK || stderr != "" {
+			t.Fatalf("track --raw --last failed: code=%d stderr=%s", code, stderr)
+		}
+		var parcel correos.Parcel
+		if err := json.Unmarshal([]byte(stdout), &parcel); err != nil {
+			t.Fatalf("invalid JSON: %v", err)
+		}
+		if parcel.Raw == nil {
+			t.Fatalf("expected Raw envelope with --raw")
+		}
+
+		code, stdout, _ = runTestCLI(t, srv, "", "version", "--human")
+		if code != ExitOK || !strings.Contains(stdout, "0.1.0-test") {
+			t.Fatalf("version --human = (%d, %q)", code, stdout)
+		}
+
+		code, stdout, _ = runTestCLI(t, srv, "", "status", "PQFOUND01", "--human")
+		if code != ExitOK || !strings.Contains(stdout, "MADRID SUC 37. LA ELIPA") {
+			t.Fatalf("status --human = (%d, %q)", code, stdout)
+		}
+
+		code, _, stderr = runTestCLI(t, srv, "", "track", "../badcode")
+		if code != ExitUsage || !strings.Contains(stderr, "invalid_usage") {
+			t.Fatalf("invalid tracking code = (%d, %q)", code, stderr)
+		}
+	})
+
+	t.Run("mcp subcommand invokes configured runner", func(t *testing.T) {
+		var out, errOut bytes.Buffer
+		called := false
+		app := NewApp(AppConfig{
+			Client: correos.NewClient(correos.WithBaseURL(srv.URL), correos.WithHTTPClient(srv.Client())),
+			Stdin:  strings.NewReader(""),
+			Stdout: &out,
+			Stderr: &errOut,
+			MCPRunner: func(_ context.Context, _ *correos.Client, _ string, _ io.Reader, _, _ io.Writer) error {
+				called = true
+				return nil
+			},
+		})
+		if code := app.Run([]string{"mcp"}); code != ExitOK || !called {
+			t.Fatalf("mcp run = (%d, called=%v, stderr=%s)", code, called, errOut.String())
+		}
+	})
+}
+
+func TestCLIWatch(t *testing.T) {
+	t.Run("emits NDJSON only on state change and stops on delivered", func(t *testing.T) {
+		var poll atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := poll.Add(1)
+			if n <= 2 {
+				// First two polls return identical in_transit event; 2nd must be deduplicated.
+				_, _ = w.Write([]byte(`[{"codEnvio":"PQWATCH01","error":{"codError":"0","desError":"OK"},"eventos":[{"codEvento":"P040000V","fecEvento":"17/12/2026","horEvento":"08:00:00","desTextoResumen":"Clasificado"}]}]`))
+				return
+			}
+			_, _ = w.Write([]byte(`[{"codEnvio":"PQWATCH01","error":{"codError":"0","desError":"OK"},"eventos":[{"codEvento":"P040000V","fecEvento":"17/12/2026","horEvento":"08:00:00","desTextoResumen":"Clasificado"},{"codEvento":"I010000V","fecEvento":"17/12/2026","horEvento":"12:00:00","desTextoResumen":"Entregado"}]}]`))
+		}))
+		defer srv.Close()
+
+		var out, errOut bytes.Buffer
+		app := NewApp(AppConfig{
+			Client:           correos.NewClient(correos.WithBaseURL(srv.URL), correos.WithHTTPClient(srv.Client()), correos.WithRetryDelay(0)),
+			Stdout:           &out,
+			Stderr:           &errOut,
+			MinWatchInterval: time.Millisecond,
+		})
+
+		code := app.Run([]string{"watch", "PQWATCH01", "--interval", "2ms", "--max-polls", "5"})
+		if code != ExitOK {
+			t.Fatalf("watch exit = %d, want %d (stderr=%s)", code, ExitOK, errOut.String())
+		}
+		lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+		if len(lines) != 2 {
+			t.Fatalf("expected 2 NDJSON lines (initial + delivered), got %d:\n%s", len(lines), out.String())
+		}
+		var first, second WatchUpdate
+		if err := json.Unmarshal([]byte(lines[0]), &first); err != nil || first.Parcel == nil || first.Parcel.Status != correos.StatusInTransit {
+			t.Fatalf("unexpected first update: %s (err=%v)", lines[0], err)
+		}
+		if err := json.Unmarshal([]byte(lines[1]), &second); err != nil || second.Parcel == nil || second.Parcel.Status != correos.StatusDelivered {
+			t.Fatalf("unexpected second update: %s (err=%v)", lines[1], err)
+		}
+	})
+
+	t.Run("rejects interval below safe minimum", func(t *testing.T) {
+		srv := newMockCorreosServer(t)
+		defer srv.Close()
+
+		code, _, stderr := runTestCLI(t, srv, "", "watch", "PQFOUND01", "--interval", "5s")
+		if code != ExitUsage || !strings.Contains(stderr, "invalid_usage") {
+			t.Fatalf("expected ExitUsage for too-short interval, got (%d, %q)", code, stderr)
+		}
+	})
+
+	t.Run("stops immediately on HTTP 429 without polling again", func(t *testing.T) {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			w.WriteHeader(http.StatusTooManyRequests)
+		}))
+		defer srv.Close()
+
+		var out, errOut bytes.Buffer
+		app := NewApp(AppConfig{
+			Client:           correos.NewClient(correos.WithBaseURL(srv.URL), correos.WithHTTPClient(srv.Client()), correos.WithRetryDelay(0)),
+			Stdout:           &out,
+			Stderr:           &errOut,
+			MinWatchInterval: time.Millisecond,
+		})
+
+		code := app.Run([]string{"watch", "PQBLOCK01", "--interval", "2ms", "--max-polls", "5"})
+		if code != ExitError || calls.Load() != 1 {
+			t.Fatalf("expected immediate stop on 429: code=%d calls=%d stderr=%s", code, calls.Load(), errOut.String())
 		}
 	})
 }

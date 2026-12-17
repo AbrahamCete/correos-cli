@@ -24,6 +24,9 @@ const (
 	// DefaultBatchDelay politely paces consecutive requests in batch lookups.
 	DefaultBatchDelay = 250 * time.Millisecond
 
+	// DefaultRetryDelay is the backoff before a single retry on transient 5xx/network errors.
+	DefaultRetryDelay = 500 * time.Millisecond
+
 	// DefaultUserAgent identifies this CLI honestly without spoofing browsers.
 	DefaultUserAgent = "correos-cli/0.1.0 (+https://github.com/abraham/correos-cli)"
 
@@ -38,6 +41,7 @@ type Client struct {
 	httpClient *http.Client
 	userAgent  string
 	batchDelay time.Duration
+	retryDelay time.Duration
 }
 
 // ClientOption customizes a Client.
@@ -86,6 +90,15 @@ func WithBatchDelay(d time.Duration) ClientOption {
 	}
 }
 
+// WithRetryDelay configures the backoff before the single transient retry.
+func WithRetryDelay(d time.Duration) ClientOption {
+	return func(c *Client) {
+		if d >= 0 {
+			c.retryDelay = d
+		}
+	}
+}
+
 // NewClient constructs a Client with safe defaults.
 func NewClient(opts ...ClientOption) *Client {
 	c := &Client{
@@ -95,6 +108,7 @@ func NewClient(opts ...ClientOption) *Client {
 		},
 		userAgent:  DefaultUserAgent,
 		batchDelay: DefaultBatchDelay,
+		retryDelay: DefaultRetryDelay,
 	}
 	for _, opt := range opts {
 		opt(c)
@@ -130,6 +144,8 @@ func NormalizeLang(lang string) (string, error) {
 }
 
 // Track fetches and normalizes one parcel from Correos / Correos Express.
+// It retries at most once on transient 5xx or network failures, and stops
+// immediately without retrying on 403/429 blocks or client errors.
 func (c *Client) Track(ctx context.Context, trackingCode string, opts TrackOptions) (*Parcel, error) {
 	code, err := SanitizeTrackingCode(trackingCode)
 	if err != nil {
@@ -140,6 +156,40 @@ func (c *Client) Track(ctx context.Context, trackingCode string, opts TrackOptio
 		return nil, err
 	}
 
+	parcel, err := c.trackOnce(ctx, code, lang, opts)
+	if err == nil || !isTransientError(ctx, err) {
+		return parcel, err
+	}
+
+	if c.retryDelay > 0 {
+		select {
+		case <-ctx.Done():
+			return nil, err
+		case <-time.After(c.retryDelay):
+		}
+	}
+	return c.trackOnce(ctx, code, lang, opts)
+}
+
+func isTransientError(ctx context.Context, err error) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	var ue *UpstreamError
+	if !errors.As(err, &ue) {
+		return false
+	}
+	if ue.Blocked {
+		return false
+	}
+	if ue.StatusCode == 0 {
+		// Network-level failure (not a contract/JSON parse error, which has Err == nil or json error).
+		return ue.Err != nil && !strings.Contains(ue.Detail, "JSON")
+	}
+	return ue.StatusCode >= 500 && ue.StatusCode <= 599
+}
+
+func (c *Client) trackOnce(ctx context.Context, code, lang string, opts TrackOptions) (*Parcel, error) {
 	indUlt := "N"
 	if opts.LastOnly {
 		indUlt = "S"
@@ -174,7 +224,13 @@ func (c *Client) Track(ctx context.Context, trackingCode string, opts TrackOptio
 		return nil, &UpstreamError{StatusCode: resp.StatusCode, Detail: "response exceeded size limit"}
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, &UpstreamError{StatusCode: resp.StatusCode, Detail: http.StatusText(resp.StatusCode)}
+		blocked := resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests
+		return nil, &UpstreamError{
+			StatusCode: resp.StatusCode,
+			Blocked:    blocked,
+			RetryAfter: strings.TrimSpace(resp.Header.Get("Retry-After")),
+			Detail:     http.StatusText(resp.StatusCode),
+		}
 	}
 
 	envelope, err := decodeEnvelope(body)

@@ -185,6 +185,8 @@ func (e *NotFoundError) Error() string {
 // UpstreamError indicates a network, HTTP, or response-contract error.
 type UpstreamError struct {
 	StatusCode int
+	Blocked    bool
+	RetryAfter string
 	Detail     string
 	Err        error
 }
