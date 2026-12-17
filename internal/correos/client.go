@@ -181,11 +181,11 @@ func (c *Client) Track(ctx context.Context, trackingCode string, opts TrackOptio
 	if err != nil {
 		return nil, err
 	}
-	if envelope.Error == nil || strings.TrimSpace(envelope.Error.CodError) == "" {
+	if envelope.Error == nil || strings.TrimSpace(string(envelope.Error.CodError)) == "" {
 		return nil, &UpstreamError{StatusCode: resp.StatusCode, Detail: "missing error.codError in response envelope"}
 	}
 
-	codError := strings.TrimSpace(envelope.Error.CodError)
+	codError := strings.TrimSpace(string(envelope.Error.CodError))
 	if codError != "0" {
 		return nil, &NotFoundError{
 			TrackingCode: code,

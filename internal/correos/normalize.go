@@ -74,14 +74,14 @@ func Normalize(raw RawEnvelope, includeRaw bool) Parcel {
 		pickupOffice = strings.TrimSpace(raw.NomCodired)
 	}
 
-	weightGrams := parseFloat(raw.Peso)
+	weightGrams := parseFloat(string(raw.Peso))
 	var weightKg *float64
 	if weightGrams != nil {
 		kg := math.Round((*weightGrams/1000.0)*10000) / 10000
 		weightKg = &kg
 	}
 
-	dims := parseDimensions(raw.Largo, raw.Ancho, raw.Alto)
+	dims := parseDimensions(string(raw.Largo), string(raw.Ancho), string(raw.Alto))
 
 	p := Parcel{
 		TrackingCode:  code,
@@ -136,6 +136,10 @@ func normalizeEvents(rawEvents []RawEvent) []Event {
 		if summary == "" {
 			summary = code
 		}
+		detail := strings.TrimSpace(raw.DesTextoAmpliado)
+		if detail == "" {
+			detail = strings.TrimSpace(raw.DesTextoAmplio)
+		}
 		dated = append(dated, datedEvent{
 			moment: moment,
 			index:  i,
@@ -147,7 +151,7 @@ func normalizeEvents(rawEvents []RawEvent) []Event {
 				KnownStatus: known,
 				Code:        code,
 				Summary:     summary,
-				Detail:      strings.TrimSpace(raw.DesTextoAmplio),
+				Detail:      detail,
 				Unit:        strings.TrimSpace(raw.Unidad),
 			},
 		})

@@ -153,6 +153,24 @@ Run the opt-in live check against `localizador.correos.es`:
 CORREOS_LIVE=1 go test -v ./internal/correos -run TestClientTrackLive
 ```
 
+### Interactive testing without a real tracking code
+
+Start the local anonymized fixture server in one terminal:
+
+```sh
+go run ./scripts/mock-correos
+```
+
+Then run the CLI or MCP server against `CORREOS_BASE_URL=http://127.0.0.1:8787`:
+
+```sh
+CORREOS_BASE_URL=http://127.0.0.1:8787 go run ./cmd/correos track PQDEMO0002ES --human
+CORREOS_BASE_URL=http://127.0.0.1:8787 go run ./cmd/correos track PQDEMO0001ES 3230001234567890 PQUNKNOWN01
+CORREOS_BASE_URL=http://127.0.0.1:8787 go run ./cmd/correos status 3230009876543210 --human
+```
+
+Available demo codes: `PQDEMO0001ES` (Correos delivered), `PQDEMO0002ES` (pickup office after failed attempt), `3230001234567890` (Correos Express out for delivery), `3230009876543210` (Correos Express PUDO), `PQDEMO0005ES` (unmapped event -> `unknown`), `PQERROR503ES` (HTTP 503), and any other code (`codError=3`, exit code `3`).
+
 ## Acknowledgements
 
 Verified Correos and Correos Express `codEvento` mappings and unit semantics build on public documentation from [ha-parcel-integrations/ha-correos](https://github.com/ha-parcel-integrations/ha-correos) (MIT).

@@ -1,6 +1,40 @@
 package correos
 
-import "fmt"
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+)
+
+// FlexString accepts a JSON string, number, or null and stores it as a string.
+// Correos endpoints occasionally serialize numeric fields (weights, dimensions,
+// error codes) as either strings or bare JSON numbers.
+type FlexString string
+
+// UnmarshalJSON implements json.Unmarshaler for FlexString.
+func (f *FlexString) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		*f = ""
+		return nil
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return err
+		}
+		*f = FlexString(s)
+		return nil
+	}
+	var num json.Number
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	if err := dec.Decode(&num); err != nil {
+		return fmt.Errorf("cannot unmarshal %s into FlexString: %w", string(trimmed), err)
+	}
+	*f = FlexString(num.String())
+	return nil
+}
 
 // RawEnvelope mirrors the JSON object returned by localizador.correos.es.
 type RawEnvelope struct {
@@ -9,12 +43,12 @@ type RawEnvelope struct {
 	NumReferencia2 string     `json:"numReferencia2,omitempty"`
 	NumReferencia3 string     `json:"numReferencia3,omitempty"`
 	NombreCliente  string     `json:"nombre_cliente,omitempty"`
-	Codired        string     `json:"codired,omitempty"`
+	Codired        FlexString `json:"codired,omitempty"`
 	NomCodired     string     `json:"nom_codired,omitempty"`
-	Largo          string     `json:"largo,omitempty"`
-	Ancho          string     `json:"ancho,omitempty"`
-	Alto           string     `json:"alto,omitempty"`
-	Peso           string     `json:"peso,omitempty"`
+	Largo          FlexString `json:"largo,omitempty"`
+	Ancho          FlexString `json:"ancho,omitempty"`
+	Alto           FlexString `json:"alto,omitempty"`
+	Peso           FlexString `json:"peso,omitempty"`
 	Gama           string     `json:"gama,omitempty"`
 	Modalidad      string     `json:"modalidad,omitempty"`
 	FecAdmision    string     `json:"fec_admision,omitempty"`
@@ -27,18 +61,19 @@ type RawEnvelope struct {
 
 // RawEvent mirrors one traceability entry inside RawEnvelope.Eventos.
 type RawEvent struct {
-	CodEvento       string `json:"codEvento"`
-	FecEvento       string `json:"fecEvento"`
-	HorEvento       string `json:"horEvento"`
-	DesTextoResumen string `json:"desTextoResumen"`
-	DesTextoAmplio  string `json:"desTextoAmplio,omitempty"`
-	Unidad          string `json:"unidad,omitempty"`
+	CodEvento        string `json:"codEvento"`
+	FecEvento        string `json:"fecEvento"`
+	HorEvento        string `json:"horEvento"`
+	DesTextoResumen  string `json:"desTextoResumen"`
+	DesTextoAmpliado string `json:"desTextoAmpliado,omitempty"`
+	DesTextoAmplio   string `json:"desTextoAmplio,omitempty"`
+	Unidad           string `json:"unidad,omitempty"`
 }
 
 // RawError mirrors the error block present on every localizador response.
 type RawError struct {
-	CodError string `json:"codError"`
-	DesError string `json:"desError"`
+	CodError FlexString `json:"codError"`
+	DesError string     `json:"desError"`
 }
 
 // Dimensions represents parcel dimensions in centimetres.

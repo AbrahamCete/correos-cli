@@ -124,6 +124,58 @@ func TestClientTrack(t *testing.T) {
 		}
 	})
 
+	t.Run("numeric peso/dimensions/codError and desTextoAmpliado deserialize cleanly", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`[{
+				"codEnvio": "PQNUMERIC01",
+				"peso": 380,
+				"largo": 24,
+				"ancho": 22,
+				"alto": 13,
+				"error": {"codError": 0, "desError": "OK"},
+				"eventos": [
+					{
+						"codEvento": "H010930R",
+						"fecEvento": "17/12/2026",
+						"horEvento": "11:00:00",
+						"desTextoResumen": "Realizado intento de entrega",
+						"desTextoAmpliado": "Envío de tamaño superior al buzón."
+					}
+				]
+			}]`))
+		}))
+		defer srv.Close()
+
+		c := NewClient(WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
+		parcel, err := c.Track(context.Background(), "PQNUMERIC01", TrackOptions{})
+		if err != nil {
+			t.Fatalf("Track() unexpected error: %v", err)
+		}
+		if parcel.WeightGrams == nil || *parcel.WeightGrams != 380 {
+			t.Fatalf("WeightGrams = %v, want 380", parcel.WeightGrams)
+		}
+		if parcel.Dimensions == nil || parcel.Dimensions.Text != "24 x 22 x 13 cm" {
+			t.Fatalf("Dimensions = %+v, want 24 x 22 x 13 cm", parcel.Dimensions)
+		}
+		if parcel.LatestEvent == nil || parcel.LatestEvent.Detail != "Envío de tamaño superior al buzón." {
+			t.Fatalf("LatestEvent.Detail = %+v, want desTextoAmpliado text", parcel.LatestEvent)
+		}
+	})
+
+	t.Run("numeric codError 3 returns NotFoundError", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`[{"codEnvio":"PQNUMMISS","eventos":null,"error":{"codError":3,"desError":"Sin Trazabilidad en Minerva."}}]`))
+		}))
+		defer srv.Close()
+
+		c := NewClient(WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
+		_, err := c.Track(context.Background(), "PQNUMMISS", TrackOptions{})
+		var nf *NotFoundError
+		if !errors.As(err, &nf) || nf.ErrorCode != "3" {
+			t.Fatalf("expected *NotFoundError codError=3, got %T (%v)", err, err)
+		}
+	})
+
 	t.Run("malformed JSON or missing error envelope returns UpstreamError", func(t *testing.T) {
 		for _, body := range []string{"not-json", "[]", `[{"codEnvio":"PQ1"}]`} {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
