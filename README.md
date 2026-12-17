@@ -1,0 +1,162 @@
+# correos-cli
+
+JSON-first command-line tool and read-only stdio MCP server for public **Correos** and **Correos Express** shipment tracking in Spain.
+
+- **Zero external dependencies**: written in pure Go standard library (`CGO_ENABLED=0` static binary, embedded `time/tzdata`).
+- **Keyless & read-only**: uses Correos' public `localizador` traceability endpoint — no account, no cookies, no API key, and no local session storage.
+- **Agent-ready**: JSON on `stdout`, structured JSON errors on `stderr`, stable exit codes, and a built-in `correos mcp` stdio server.
+
+> **Unofficial client**: `correos-cli` is not affiliated with or endorsed by Sociedad Estatal Correos y Telégrafos, S.A. or Correos Express. It reads the public consumer traceability endpoint (`localizador.correos.es`), which is not documented as a stable public API and may change without notice.
+
+## Installation
+
+### From source (Go 1.24+)
+
+```sh
+git clone https://github.com/abraham/correos-cli.git
+cd correos-cli
+go build -o correos ./cmd/correos
+```
+
+Or install directly into `$GOPATH/bin`:
+
+```sh
+go install ./cmd/correos
+```
+
+## Usage
+
+### Track one shipment (JSON by default)
+
+```sh
+correos track PQ4F7G0712345670128001A
+```
+
+Human-readable output:
+
+```sh
+correos track PQ4F7G0712345670128001A --human
+```
+
+Useful flags:
+
+- `--lang ES|EN` — language for upstream event text (default `ES`)
+- `--last` — request only the latest event from Correos (`indUltEvento=S`)
+- `--raw` — include the raw upstream `RawEnvelope` under `"raw"`
+- `--human` — print human-readable text instead of JSON
+- `--file <path|->` — read tracking codes from a file or stdin (`-`), ignoring blank lines and `#` comments
+- `--timeout <duration>` — per-request HTTP timeout (default `15s`)
+
+### Track multiple shipments (batch)
+
+```sh
+correos track PQ0011223344ES 3230001234567890
+correos track --file codes.txt
+printf "PQ0011223344ES\n" | correos track --file -
+```
+
+Batch lookups space consecutive HTTP requests (`250ms`) and isolate per-item errors inside `{ "results": [...], "summary": { "total", "found", "not_found", "errors" } }`.
+
+### Compact status summary
+
+```sh
+correos status PQ4F7G0712345670128001A
+correos status PQ4F7G0712345670128001A --human
+```
+
+## Stable Exit Codes
+
+| Code | Meaning |
+|---|---|
+| `0` | Found (or batch completed with at least one found shipment and zero upstream errors) |
+| `1` | Network, upstream HTTP, response contract, or runtime error |
+| `2` | Invalid flags, missing required arguments, or invalid tracking code format |
+| `3` | Correos reported no traceability (`error.codError != "0"`, e.g. unknown or not yet scanned) |
+
+In JSON mode, failures write a structured error envelope to `stderr`:
+
+```json
+{
+  "error": {
+    "code": "not_found",
+    "message": "no traceability for PQ0011223344ES (codError=3: Sin Trazabilidad en Minerva.)",
+    "tracking_code": "PQ0011223344ES",
+    "upstream_error_code": "3"
+  }
+}
+```
+
+## MCP Server (`correos mcp`)
+
+`correos mcp` serves a strictly **read-only** Model Context Protocol server over `stdio` (newline-delimited JSON-RPC 2.0).
+
+Example MCP client configuration (Claude Code, Codex, Cursor, OpenCode):
+
+```json
+{
+  "mcpServers": {
+    "correos": {
+      "command": "correos",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+### Exposed MCP tools
+
+Both tools declare `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, and `openWorldHint: true`:
+
+| Tool | Description |
+|---|---|
+| `correos_track` | Track a single Correos or Correos Express shipment (`tracking_code`, optional `lang`, `last_only`, `include_raw`). Returns `{found: false, ...}` with `isError: false` when Correos reports no traceability. |
+| `correos_track_batch` | Track 1 to 25 shipments in one call (`tracking_codes`, optional `lang`, `last_only`), returning `{results, summary}`. |
+
+No tool writes, cancels, books, or modifies anything.
+
+## Normalized Statuses & Honesty Policy
+
+Confirmed Correos (`A*`, `P*`, `G*`, `H*`, `I*`, `L*`, `M*`, `O*`) and Correos Express (`X*`) event codes are mapped to:
+
+- `registered`
+- `in_transit`
+- `out_for_delivery`
+- `at_pickup_point`
+- `delivered`
+- `returning`
+- `problem`
+- `unknown`
+
+Any unrecognised `codEvento` is **never guessed**: it is returned as `status: "unknown"` with `known_status: false`, while preserving `raw_status_code` and `raw_status` (`desTextoResumen`).
+
+## Privacy, Limits, and Caveats
+
+- **No account or credentials**: nothing is stored on disk and no background service is installed.
+- **No telemetry**: `correos-cli` only talks to `https://localizador.correos.es`.
+- **Tracking codes are sensitive**: treat tracking numbers as personal data; do not expose user tracking codes in public logs.
+- **No delivery ETA**: Correos' public consumer trace does not include an estimated delivery window.
+- **Rate limits**: upstream rate limits are undocumented; avoid aggressive polling. Batch lookups pause `250ms` between requests and MCP batches are capped at `25` codes per call.
+- **No anti-bot bypass**: `correos-cli` sends an honest `User-Agent` and never attempts to bypass CAPTCHAs or WAF challenges.
+
+## Development & Tests
+
+Run the deterministic offline test suite (zero network calls):
+
+```sh
+go test -race -count=1 ./...
+go vet ./...
+```
+
+Run the opt-in live check against `localizador.correos.es`:
+
+```sh
+CORREOS_LIVE=1 go test -v ./internal/correos -run TestClientTrackLive
+```
+
+## Acknowledgements
+
+Verified Correos and Correos Express `codEvento` mappings and unit semantics build on public documentation from [ha-parcel-integrations/ha-correos](https://github.com/ha-parcel-integrations/ha-correos) (MIT).
+
+## License
+
+MIT — see [LICENSE](LICENSE).
