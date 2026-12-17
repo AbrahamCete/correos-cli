@@ -54,11 +54,13 @@ func WithBaseURL(baseURL string) ClientOption {
 	}
 }
 
-// WithHTTPClient supplies a custom HTTP client.
+// WithHTTPClient supplies a custom HTTP client (same-origin redirect guard enforced).
 func WithHTTPClient(hc *http.Client) ClientOption {
 	return func(c *Client) {
 		if hc != nil {
-			c.httpClient = hc
+			cloned := *hc
+			cloned.CheckRedirect = sameOriginCheckRedirect
+			c.httpClient = &cloned
 		}
 	}
 }
@@ -99,12 +101,13 @@ func WithRetryDelay(d time.Duration) ClientOption {
 	}
 }
 
-// NewClient constructs a Client with safe defaults.
+// NewClient constructs a Client with safe defaults and same-origin redirect protection.
 func NewClient(opts ...ClientOption) *Client {
 	c := &Client{
 		baseURL: DefaultBaseURL,
 		httpClient: &http.Client{
-			Timeout: DefaultTimeout,
+			Timeout:       DefaultTimeout,
+			CheckRedirect: sameOriginCheckRedirect,
 		},
 		userAgent:  DefaultUserAgent,
 		batchDelay: DefaultBatchDelay,
@@ -114,6 +117,24 @@ func NewClient(opts ...ClientOption) *Client {
 		opt(c)
 	}
 	return c
+}
+
+// sameOriginCheckRedirect blocks cross-origin and HTTPS->HTTP downgrade redirects
+// and strips Referer so private tracking codes never leak across hosts.
+func sameOriginCheckRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 5 {
+		return errors.New("stopped after 5 redirects")
+	}
+	if len(via) == 0 {
+		return nil
+	}
+	orig := via[0].URL
+	next := req.URL
+	if !strings.EqualFold(orig.Scheme, next.Scheme) || !strings.EqualFold(orig.Host, next.Host) {
+		return fmt.Errorf("blocked cross-origin redirect from %s://%s to %s://%s", orig.Scheme, orig.Host, next.Scheme, next.Host)
+	}
+	req.Header.Del("Referer")
+	return nil
 }
 
 // SanitizeTrackingCode trims and uppercases a tracking code and checks safety.
@@ -216,6 +237,16 @@ func (c *Client) trackOnce(ctx context.Context, code, lang string, opts TrackOpt
 	}
 	defer resp.Body.Close()
 
+	// Classify 403/429 blocks at headers BEFORE reading the body.
+	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
+		return nil, &UpstreamError{
+			StatusCode: resp.StatusCode,
+			Blocked:    true,
+			RetryAfter: strings.TrimSpace(resp.Header.Get("Retry-After")),
+			Detail:     http.StatusText(resp.StatusCode),
+		}
+	}
+
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
 		return nil, &UpstreamError{StatusCode: resp.StatusCode, Detail: "failed to read response body", Err: err}
@@ -224,11 +255,8 @@ func (c *Client) trackOnce(ctx context.Context, code, lang string, opts TrackOpt
 		return nil, &UpstreamError{StatusCode: resp.StatusCode, Detail: "response exceeded size limit"}
 	}
 	if resp.StatusCode != http.StatusOK {
-		blocked := resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests
 		return nil, &UpstreamError{
 			StatusCode: resp.StatusCode,
-			Blocked:    blocked,
-			RetryAfter: strings.TrimSpace(resp.Header.Get("Retry-After")),
 			Detail:     http.StatusText(resp.StatusCode),
 		}
 	}
@@ -286,13 +314,32 @@ func decodeEnvelope(body []byte) (RawEnvelope, error) {
 }
 
 // TrackBatch tracks multiple codes sequentially with polite pacing and isolated per-item errors.
+// On an explicit upstream block (HTTP 403 or 429), it stops immediately and marks remaining
+// items as skipped without sending further requests.
 func (c *Client) TrackBatch(ctx context.Context, codes []string, opts TrackOptions) BatchResult {
 	res := BatchResult{
 		Results: make([]BatchItem, 0, len(codes)),
 		Summary: BatchSummary{Total: len(codes)},
 	}
 
+	var blockErr *UpstreamError
 	for i, rawCode := range codes {
+		if blockErr != nil {
+			res.Results = append(res.Results, BatchItem{
+				TrackingCode: strings.ToUpper(strings.TrimSpace(rawCode)),
+				Found:        false,
+				Error: &ItemError{
+					Code:       "blocked_skipped",
+					Message:    fmt.Sprintf("skipped after upstream block (HTTP %d)", blockErr.StatusCode),
+					StatusCode: blockErr.StatusCode,
+					RetryAfter: blockErr.RetryAfter,
+				},
+			})
+			res.Summary.Errors++
+			res.Summary.Skipped++
+			continue
+		}
+
 		if i > 0 && c.batchDelay > 0 {
 			select {
 			case <-ctx.Done():
@@ -347,8 +394,14 @@ func (c *Client) TrackBatch(ctx context.Context, codes []string, opts TrackOptio
 				Code:       "upstream_error",
 				Message:    ue.Error(),
 				StatusCode: ue.StatusCode,
+				RetryAfter: ue.RetryAfter,
 			}
 			res.Summary.Errors++
+			if ue.Blocked {
+				blockErr = ue
+				res.Summary.Blocked = true
+				res.Summary.RetryAfter = ue.RetryAfter
+			}
 		default:
 			item.Error = &ItemError{
 				Code:    "error",

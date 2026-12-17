@@ -131,6 +131,7 @@ type ItemError struct {
 	Message    string `json:"message"`
 	ErrorCode  string `json:"upstream_error_code,omitempty"`
 	StatusCode int    `json:"http_status,omitempty"`
+	RetryAfter string `json:"retry_after,omitempty"`
 }
 
 // BatchItem is one entry in a batch tracking response.
@@ -143,10 +144,13 @@ type BatchItem struct {
 
 // BatchSummary aggregates counts for a batch tracking run.
 type BatchSummary struct {
-	Total    int `json:"total"`
-	Found    int `json:"found"`
-	NotFound int `json:"not_found"`
-	Errors   int `json:"errors"`
+	Total      int    `json:"total"`
+	Found      int    `json:"found"`
+	NotFound   int    `json:"not_found"`
+	Errors     int    `json:"errors"`
+	Skipped    int    `json:"skipped,omitempty"`
+	Blocked    bool   `json:"blocked,omitempty"`
+	RetryAfter string `json:"retry_after,omitempty"`
 }
 
 // BatchResult is the structured JSON payload returned for multi-parcel lookups.

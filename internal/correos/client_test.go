@@ -273,6 +273,51 @@ func TestClientTrackBatch(t *testing.T) {
 	}
 }
 
+func TestClientAuditRegressionsC1C2(t *testing.T) {
+	t.Run("C1 cross-origin redirect blocked without leaking tracking code in Referer", func(t *testing.T) {
+		second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			t.Errorf("cross-origin host contacted with Referer=%q", r.Header.Get("Referer"))
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer second.Close()
+
+		first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, second.URL+"/leak", http.StatusFound)
+		}))
+		defer first.Close()
+
+		c := NewClient(WithBaseURL(first.URL), WithHTTPClient(first.Client()), WithRetryDelay(0))
+		_, err := c.Track(context.Background(), "AUDIT123", TrackOptions{})
+		if err == nil || !strings.Contains(err.Error(), "cross-origin redirect") {
+			t.Fatalf("expected cross-origin redirect block, got %v", err)
+		}
+	})
+
+	t.Run("C2 batch stops immediately after first 429 or 403 block", func(t *testing.T) {
+		for _, status := range []int{http.StatusTooManyRequests, http.StatusForbidden} {
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				w.Header().Set("Retry-After", "60")
+				w.WriteHeader(status)
+			}))
+			c := NewClient(WithBaseURL(srv.URL), WithHTTPClient(srv.Client()), WithBatchDelay(0), WithRetryDelay(0))
+			res := c.TrackBatch(context.Background(), []string{"TEST1", "TEST2", "TEST3"}, TrackOptions{})
+			srv.Close()
+
+			if calls.Load() != 1 {
+				t.Fatalf("status %d: expected exactly 1 HTTP request total for 3-item batch, got %d", status, calls.Load())
+			}
+			if !res.Summary.Blocked || res.Summary.Skipped != 2 || res.Summary.Errors != 3 || res.Summary.RetryAfter != "60" {
+				t.Fatalf("status %d: unexpected summary: %+v", status, res.Summary)
+			}
+			if res.Results[1].Error == nil || res.Results[1].Error.Code != "blocked_skipped" {
+				t.Fatalf("status %d: expected blocked_skipped for remaining items: %+v", status, res.Results[1])
+			}
+		}
+	})
+}
+
 func TestClientTrackLive(t *testing.T) {
 	if testing.Short() || os.Getenv("CORREOS_LIVE") != "1" {
 		t.Skip("set CORREOS_LIVE=1 and omit -short to run live Correos endpoint check")
