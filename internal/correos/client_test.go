@@ -1,0 +1,190 @@
+package correos
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestClientTrack(t *testing.T) {
+	t.Run("found parcel in array envelope", func(t *testing.T) {
+		var gotPath, gotQuery, gotUA string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotPath = r.URL.Path
+			gotQuery = r.URL.RawQuery
+			gotUA = r.Header.Get("User-Agent")
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8") // verify content-type tolerance
+			_, _ = w.Write([]byte(`[{
+				"codEnvio": "PQ4F7G0712345670128001A",
+				"peso": "500",
+				"error": {"codError": "0", "desError": "OK"},
+				"eventos": [
+					{"codEvento": "A010000V", "fecEvento": "16/12/2026", "horEvento": "12:00:00", "desTextoResumen": "Admitido"},
+					{"codEvento": "I010000V", "fecEvento": "17/12/2026", "horEvento": "10:05:00", "desTextoResumen": "Entregado"}
+				]
+			}]`))
+		}))
+		defer srv.Close()
+
+		c := NewClient(WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
+		parcel, err := c.Track(context.Background(), " pq4f7g0712345670128001a ", TrackOptions{Lang: "EN", LastOnly: true})
+		if err != nil {
+			t.Fatalf("Track() unexpected error: %v", err)
+		}
+
+		if gotPath != "/canonico/eventos_envio_servicio/PQ4F7G0712345670128001A" {
+			t.Fatalf("request path = %q", gotPath)
+		}
+		if !strings.Contains(gotQuery, "codAplicacion=60") ||
+			!strings.Contains(gotQuery, "codCanal=3") ||
+			!strings.Contains(gotQuery, "codIdioma=EN") ||
+			!strings.Contains(gotQuery, "indUltEvento=S") {
+			t.Fatalf("unexpected query: %q", gotQuery)
+		}
+		if !strings.HasPrefix(gotUA, "correos-cli/") {
+			t.Fatalf("unexpected User-Agent: %q", gotUA)
+		}
+		if parcel.Status != StatusDelivered || !parcel.Delivered {
+			t.Fatalf("unexpected parcel status: %+v", parcel)
+		}
+	})
+
+	t.Run("not found codError 3 on HTTP 200", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`[{"codEnvio":"PQ0011223344ES","eventos":null,"error":{"codError":"3","desError":"Sin Trazabilidad en Minerva."}}]`))
+		}))
+		defer srv.Close()
+
+		c := NewClient(WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
+		_, err := c.Track(context.Background(), "PQ0011223344ES", TrackOptions{})
+		var nf *NotFoundError
+		if !errors.As(err, &nf) {
+			t.Fatalf("expected *NotFoundError, got %T (%v)", err, err)
+		}
+		if nf.ErrorCode != "3" || nf.TrackingCode != "PQ0011223344ES" {
+			t.Fatalf("unexpected NotFoundError: %+v", nf)
+		}
+	})
+
+	t.Run("bare object envelope accepted", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"codEnvio":"PQ0011223344ES","eventos":null,"error":{"codError":"3","desError":"Sin Trazabilidad en Minerva."}}`))
+		}))
+		defer srv.Close()
+
+		c := NewClient(WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
+		_, err := c.Track(context.Background(), "PQ0011223344ES", TrackOptions{})
+		var nf *NotFoundError
+		if !errors.As(err, &nf) {
+			t.Fatalf("expected *NotFoundError, got %T (%v)", err, err)
+		}
+	})
+
+	t.Run("invalid tracking code fails validation before HTTP call", func(t *testing.T) {
+		var calls atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer srv.Close()
+
+		c := NewClient(WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
+		for _, bad := range []string{"", "   ", "../etc/passwd", "ABC DEF", "PQ?foo=bar"} {
+			_, err := c.Track(context.Background(), bad, TrackOptions{})
+			var ve *ValidationError
+			if !errors.As(err, &ve) {
+				t.Fatalf("Track(%q): expected *ValidationError, got %T (%v)", bad, err, err)
+			}
+		}
+		if calls.Load() != 0 {
+			t.Fatalf("expected 0 HTTP calls on invalid codes, got %d", calls.Load())
+		}
+	})
+
+	t.Run("HTTP 503 returns UpstreamError", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}))
+		defer srv.Close()
+
+		c := NewClient(WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
+		_, err := c.Track(context.Background(), "PQ0011223344ES", TrackOptions{})
+		var ue *UpstreamError
+		if !errors.As(err, &ue) {
+			t.Fatalf("expected *UpstreamError, got %T (%v)", err, err)
+		}
+		if ue.StatusCode != http.StatusServiceUnavailable {
+			t.Fatalf("StatusCode = %d, want 503", ue.StatusCode)
+		}
+	})
+
+	t.Run("malformed JSON or missing error envelope returns UpstreamError", func(t *testing.T) {
+		for _, body := range []string{"not-json", "[]", `[{"codEnvio":"PQ1"}]`} {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(body))
+			}))
+			c := NewClient(WithBaseURL(srv.URL), WithHTTPClient(srv.Client()))
+			_, err := c.Track(context.Background(), "PQ0011223344ES", TrackOptions{})
+			srv.Close()
+			var ue *UpstreamError
+			if !errors.As(err, &ue) {
+				t.Fatalf("body %q: expected *UpstreamError, got %T (%v)", body, err, err)
+			}
+		}
+	})
+}
+
+func TestClientTrackBatch(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/OK001"):
+			_, _ = w.Write([]byte(`[{"codEnvio":"OK001","error":{"codError":"0","desError":"OK"},"eventos":[{"codEvento":"X080000V","fecEvento":"17/12/2026","horEvento":"09:00:00","desTextoResumen":"En reparto"}]}]`))
+		case strings.HasSuffix(r.URL.Path, "/MISS002"):
+			_, _ = w.Write([]byte(`[{"codEnvio":"MISS002","error":{"codError":"3","desError":"Sin Trazabilidad en Minerva."}}]`))
+		default:
+			w.WriteHeader(http.StatusBadGateway)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClient(WithBaseURL(srv.URL), WithHTTPClient(srv.Client()), WithBatchDelay(0))
+	res := c.TrackBatch(context.Background(), []string{"OK001", "MISS002", "ERR003"}, TrackOptions{})
+
+	if len(res.Results) != 3 {
+		t.Fatalf("len(Results) = %d, want 3", len(res.Results))
+	}
+	if res.Summary.Total != 3 || res.Summary.Found != 1 || res.Summary.NotFound != 1 || res.Summary.Errors != 1 {
+		t.Fatalf("unexpected summary: %+v", res.Summary)
+	}
+	if !res.Results[0].Found || res.Results[0].Parcel == nil || res.Results[0].Parcel.Carrier != CarrierCorreosExpress {
+		t.Fatalf("result[0] mismatch: %+v", res.Results[0])
+	}
+	if res.Results[1].Found || res.Results[1].Error == nil || res.Results[1].Error.Code != "not_found" {
+		t.Fatalf("result[1] mismatch: %+v", res.Results[1])
+	}
+	if res.Results[2].Found || res.Results[2].Error == nil || res.Results[2].Error.Code != "upstream_error" {
+		t.Fatalf("result[2] mismatch: %+v", res.Results[2])
+	}
+}
+
+func TestClientTrackLive(t *testing.T) {
+	if testing.Short() || os.Getenv("CORREOS_LIVE") != "1" {
+		t.Skip("set CORREOS_LIVE=1 and omit -short to run live Correos endpoint check")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	c := NewClient()
+	_, err := c.Track(ctx, "PQ0011223344ES", TrackOptions{Lang: "ES"})
+	var nf *NotFoundError
+	if !errors.As(err, &nf) {
+		t.Fatalf("expected live *NotFoundError for synthetic code, got %T (%v)", err, err)
+	}
+}

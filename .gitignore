@@ -1,0 +1,12 @@
+# Binaries
+/correos
+/correos.exe
+/dist/
+*.test
+*.out
+
+# IDE / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
