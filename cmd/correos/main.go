@@ -3,8 +3,8 @@ package main
 import (
 	"os"
 
-	"github.com/abraham/correos-cli/internal/cli"
-	"github.com/abraham/correos-cli/internal/mcp"
+	"github.com/AbrahamCete/correos-cli/internal/cli"
+	"github.com/AbrahamCete/correos-cli/internal/mcp"
 )
 
 var (

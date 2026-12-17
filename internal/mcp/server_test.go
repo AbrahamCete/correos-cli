@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/abraham/correos-cli/internal/correos"
+	"github.com/AbrahamCete/correos-cli/internal/correos"
 )
 
 func newMockServer(t *testing.T) *httptest.Server {

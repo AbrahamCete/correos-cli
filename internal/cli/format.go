@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/abraham/correos-cli/internal/correos"
+	"github.com/AbrahamCete/correos-cli/internal/correos"
 )
 
 // StatusSummary is the compact JSON payload returned by `correos status`.

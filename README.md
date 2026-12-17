@@ -10,18 +10,18 @@ JSON-first command-line tool and read-only stdio MCP server for public **Correos
 
 ## Installation
 
-### From source (Go 1.24+)
+### Install with Go (Go 1.24+)
 
 ```sh
-git clone https://github.com/abraham/correos-cli.git
-cd correos-cli
-go build -o correos ./cmd/correos
+go install github.com/AbrahamCete/correos-cli/cmd/correos@latest
 ```
 
-Or install directly into `$GOPATH/bin`:
+Or build from source:
 
 ```sh
-go install ./cmd/correos
+git clone https://github.com/AbrahamCete/correos-cli.git
+cd correos-cli
+go build -o correos ./cmd/correos
 ```
 
 ## Usage
@@ -63,6 +63,15 @@ Batch lookups space consecutive HTTP requests (`250ms`) and isolate per-item err
 correos status PQ4F7G0712345670128001A
 correos status PQ4F7G0712345670128001A --human
 ```
+
+### Watch a shipment until delivered (NDJSON)
+
+```sh
+correos watch PQ4F7G0712345670128001A --interval 5m
+correos watch PQ4F7G0712345670128001A --interval 10m --human
+```
+
+`correos watch` polls politely (enforced minimum `--interval 30s`), emits one JSON line only when status or latest event changes, exits `0` automatically when delivered (`--until-delivered=true`), and stops immediately if Correos responds with HTTP `403` or `429`.
 
 ## Stable Exit Codes
 
@@ -135,8 +144,9 @@ Any unrecognised `codEvento` is **never guessed**: it is returned as `status: "u
 - **No telemetry**: `correos-cli` only talks to `https://localizador.correos.es`.
 - **Tracking codes are sensitive**: treat tracking numbers as personal data; do not expose user tracking codes in public logs.
 - **No delivery ETA**: Correos' public consumer trace does not include an estimated delivery window.
-- **Rate limits**: upstream rate limits are undocumented; avoid aggressive polling. Batch lookups pause `250ms` between requests and MCP batches are capped at `25` codes per call.
+- **Rate limits & retries**: upstream rate limits are undocumented; avoid aggressive polling. Single lookups retry at most once on transient `5xx`/network failures and **stop immediately without retrying** on HTTP `403` or `429`. Batch lookups pause `250ms` between requests, `correos watch` enforces a `30s` minimum interval, and MCP batches are capped at `25` codes per call.
 - **No anti-bot bypass**: `correos-cli` sends an honest `User-Agent` and never attempts to bypass CAPTCHAs or WAF challenges.
+- **Live verification status**: live checks against `localizador.correos.es` confirm HTTP `200`, array JSON envelope, and `error.codError="3"` handling. Delivered/pickup/Correos Express success payloads are verified against anonymized fixtures derived from real captures documented by `ha-parcel-integrations/ha-correos` (MIT).
 
 ## Development & Tests
 

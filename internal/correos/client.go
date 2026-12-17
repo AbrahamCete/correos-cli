@@ -28,7 +28,7 @@ const (
 	DefaultRetryDelay = 500 * time.Millisecond
 
 	// DefaultUserAgent identifies this CLI honestly without spoofing browsers.
-	DefaultUserAgent = "correos-cli/0.1.0 (+https://github.com/abraham/correos-cli)"
+	DefaultUserAgent = "correos-cli/0.1.0 (+https://github.com/AbrahamCete/correos-cli)"
 
 	maxResponseBytes = 4 << 20 // 4 MiB safety ceiling
 )

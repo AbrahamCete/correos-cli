@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/abraham/correos-cli/internal/correos"
+	"github.com/AbrahamCete/correos-cli/internal/correos"
 )
 
 const (

@@ -6,7 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/abraham/correos-cli/internal/correos"
+	"github.com/AbrahamCete/correos-cli/internal/correos"
 )
 
 func TestMockServerScenarios(t *testing.T) {

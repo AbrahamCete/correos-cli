@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/abraham/correos-cli/internal/correos"
+	"github.com/AbrahamCete/correos-cli/internal/correos"
 )
 
 func newMockCorreosServer(t *testing.T) *httptest.Server {
